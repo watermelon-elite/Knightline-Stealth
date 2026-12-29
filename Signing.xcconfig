@@ -1,0 +1,2 @@
+// Optional local signing settings. Simulators need no signing team.
+#include? "Signing.local.xcconfig"

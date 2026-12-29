@@ -1,0 +1,12 @@
+.DS_Store
+/DerivedData/
+/build/
+xcuserdata/
+*.xcuserstate
+/Knightline/*.mlpackage/
+/Knightline/*.mlmodelc/
+/GitHub-Checkout/
+/Signing.local.xcconfig
+*.xcresult/
+*.p12
+*.mobileprovision
