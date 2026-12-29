@@ -19,7 +19,7 @@ struct StealthSetup: View {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: $settings.voice) { Label("Voice input", systemImage: "mic") }
                 Text(settings.voice
-                     ? "Describe their reply in English, like “You pushed your king’s pawn two.” Add a detail or tap a choice if needed."
+                     ? "Describe their reply in English, like “Your king pawn’s in the center.” If two moves fit, add a detail like “the bigger jump forward.”"
                      : "Tap or drag their reply on the board. The microphone stays off.")
                     .font(.subheadline).foregroundStyle(Studio.muted)
                 Divider().overlay(Studio.line)
@@ -82,7 +82,8 @@ struct StealthSessionView: View {
                     .accessibilityLabel(compact ? "Show board" : "Hide board and moves")
                 }
                 Button { mode.stop() } label: {
-                    Label("Stop", systemImage: "stop.fill")
+                    Label(mode.phase == .completed ? "Done" : "Stop",
+                          systemImage: mode.phase == .completed ? "checkmark" : "stop.fill")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 12).frame(minHeight: 44)
                         .background(Studio.raised, in: .rect(cornerRadius: 12))
@@ -99,8 +100,8 @@ struct StealthSessionView: View {
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .foregroundStyle(Studio.green)
                         }
-                    } else if let turn = mode.turn, !compact {
-                        if let instruction = turn.instruction {
+                    } else if !compact {
+                        if let instruction = mode.turn?.instruction {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("Play as \(study.playerSide.name)")
                                     .font(.footnote.weight(.medium)).foregroundStyle(Studio.green)
@@ -108,9 +109,9 @@ struct StealthSessionView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        if turn.endsGame {
-                            Button("Finish game", action: mode.finishRecommendation).buttonStyle(FilledButton())
-                        } else {
+                        if mode.phase == .completed {
+                            BoardView(position: study.position, facing: study.facing, best: study.recentMoves.last?.move)
+                        } else if let turn = mode.turn, !turn.endsGame {
                             choices(turn)
                             if let last = study.lastOpponentMove {
                                 Text("Last reply  ·  \(last.piece.kind.name.capitalized)  \(last.move.label)")
@@ -122,7 +123,17 @@ struct StealthSessionView: View {
                 }
                 .padding(.bottom, 18)
             }
-            if mode.phase != .paused { controls }
+            if mode.phase == .completed {
+                if mode.canUndoReply {
+                    Button(action: mode.undoReply) {
+                        Label(compact ? "Undo" : "Undo last move", systemImage: "arrow.uturn.backward")
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                    }
+                    .foregroundStyle(Studio.green)
+                }
+            } else if mode.phase != .paused {
+                controls
+            }
         }
         .frame(maxWidth: 500)
         .padding(.horizontal, 20)
@@ -130,10 +141,7 @@ struct StealthSessionView: View {
         .buttonStyle(.plain)
         .foregroundStyle(Studio.ink)
         .onChange(of: study.position) { selection = nil }
-        .onChange(of: mode.phase) { _, phase in
-            if phase == .paused { compact = false }
-        }
-        .onChange(of: mode.turn?.endsGame) { _, ends in if ends == true { compact = false } }
+        .onChange(of: mode.settings.voice) { _, voice in if !voice { compact = false } }
     }
 
     private var sessionStatus: some View {
@@ -144,7 +152,7 @@ struct StealthSessionView: View {
                 .frame(width: 36, height: 36)
                 .background(Studio.raised, in: Circle())
             VStack(alignment: .leading, spacing: 4) {
-                Text(compact && mode.phase == .listening ? "Listening" : mode.phase.title)
+                Text(statusTitle)
                     .font(.subheadline.weight(.semibold))
                 if !compact, !mode.detail.isEmpty && mode.phase != .speaking {
                     Text(mode.detail).font(.footnote).foregroundStyle(Studio.muted)
@@ -159,8 +167,19 @@ struct StealthSessionView: View {
         .modifier(Surface(padding: 12))
     }
 
+    private var statusTitle: String {
+        guard compact else { return mode.phase.title }
+        return switch mode.phase {
+        case .completed: "Session ended"
+        case .listening: "Listening"
+        case .thinking, .interpreting: "Processing"
+        default: mode.phase.title
+        }
+    }
+
     private var statusIcon: String {
         switch mode.phase {
+        case .completed: "checkmark"
         case .paused: "pause.fill"
         case .waiting: "hand.tap"
         case .listening: "mic.fill"
@@ -174,7 +193,7 @@ struct StealthSessionView: View {
         if mode.question != nil || mode.suggestion != nil {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(mode.suggestion == nil ? "Add a detail or tap" : "Possible reply")
+                    Text(mode.suggestion == nil || mode.question != nil ? "Add a detail or tap" : "Possible reply")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button("Clear", action: mode.clearChoice)
@@ -188,11 +207,12 @@ struct StealthSessionView: View {
                             }
                         }
                     }
-                } else if let move = mode.suggestion {
+                }
+                if let move = mode.suggestion {
                     Button { mode.selectSuggestion(move) } label: {
                         choice(VoiceMove.instruction(move, in: turn.context.position, facing: study.facing) + "  " + move.label)
                     }
-                } else {
+                } else if mode.question?.options.isEmpty == true {
                     Text("Try a different description or move the piece below.")
                         .font(.footnote).foregroundStyle(Studio.muted)
                 }

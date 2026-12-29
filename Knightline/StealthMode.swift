@@ -6,7 +6,7 @@ import UIKit
 @Observable @MainActor
 final class StealthMode {
     enum Phase: Equatable {
-        case off, starting, thinking, speaking, listening, interpreting, waiting, paused
+        case off, starting, thinking, speaking, listening, interpreting, waiting, paused, completed
 
         var title: String {
             switch self {
@@ -18,6 +18,7 @@ final class StealthMode {
             case .interpreting: "Interpreting move"
             case .waiting: "Your board"
             case .paused: "Session paused"
+            case .completed: "Game complete"
             }
         }
     }
@@ -57,10 +58,13 @@ final class StealthMode {
     private(set) var pendingOutput: String?
     @ObservationIgnored private var pendingIDs: [String] = []
     var acceptsInput: Bool { turn != nil && (phase == .listening || phase == .waiting || phase == .speaking || phase == .interpreting) }
-    var canUndoReply: Bool { study?.lastOpponentMove != nil }
+    var canUndoReply: Bool {
+        if phase == .completed, turn?.completion != nil { return study?.canUndo == true }
+        return study?.lastOpponentMove != nil
+    }
     var canReplay: Bool {
         guard acceptsInput, settings.headphones else { return false }
-        if let question { return settings.spokenChoices && !question.options.isEmpty }
+        if let question, settings.voice, settings.spokenChoices, !question.options.isEmpty { return true }
         return turn?.instruction != nil
     }
 
@@ -74,6 +78,7 @@ final class StealthMode {
     @ObservationIgnored private var prepared = false
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var pauseReason: PauseReason?
+    @ObservationIgnored private var cueDelivered = false
     @ObservationIgnored private var previousIdleSetting: Bool?
     @ObservationIgnored private var outputIDs: [String] = []
     @ObservationIgnored private var routePorts: [String] = []
@@ -99,6 +104,7 @@ final class StealthMode {
         suggestion = nil
         question = nil
         pauseReason = nil
+        cueDelivered = false
     }
 
     func resume() {
@@ -113,6 +119,7 @@ final class StealthMode {
 
     func setForeground(_ foreground: Bool) {
         self.foreground = foreground
+        guard phase != .completed else { return }
         if foreground, pauseReason == .background || pauseReason == .readyToResume {
             resume()
         } else if !foreground, isOn, phase != .paused {
@@ -121,7 +128,7 @@ final class StealthMode {
     }
 
     func sync() {
-        guard let study, phase != .off, phase != .paused, phase != .starting else { return }
+        guard let study, phase != .off, phase != .paused, phase != .starting, phase != .completed else { return }
         if study.position != position {
             cancelWork()
             audio.stopListening()
@@ -130,6 +137,7 @@ final class StealthMode {
             turn = nil
             suggestion = nil
             question = nil
+            cueDelivered = false
             phase = .thinking
             detail = ""
         }
@@ -145,13 +153,7 @@ final class StealthMode {
         }
         guard let analysis = study.analysis else { return }
         if let result = analysis.result {
-            let message = switch result {
-            case .checkmate(let winner): "Checkmate. \(winner.name) wins."
-            case .stalemate: "Stalemate."
-            case .insufficientMaterial: "Draw by insufficient material."
-            case .moveLimit: "Draw by the seventy-five move rule."
-            }
-            speak(message, finish: true)
+            speak(ending(result), result: result)
             return
         }
         let recommendation = study.position.turn == study.playerSide ? analysis.best : nil
@@ -161,7 +163,7 @@ final class StealthMode {
     }
 
     func handleAudioEvent(_ event: Notification) {
-        guard isOn, settings.voice || settings.headphones else { return }
+        guard isOn, phase != .completed, settings.voice || settings.headphones else { return }
         if event.name == AVAudioSession.mediaServicesWereResetNotification {
             guard isOn else { return }
             pause("Audio services restarted. Tap Resume to reconnect.")
@@ -221,7 +223,7 @@ final class StealthMode {
                 phase = .thinking
                 detail = ""
                 if let study, let turn, turn.position == study.position {
-                    announceTurn()
+                    resumeTurn()
                 } else {
                     position = nil
                     sync()
@@ -236,11 +238,21 @@ final class StealthMode {
         }
     }
 
-    private func announceTurn() {
+    private func resumeTurn() {
+        // Hearing the same instruction after a call or a change of microphone
+        // can sound like a new move. Replay only cues interrupted mid-delivery.
+        if cueDelivered { listen() }
+        else { announceTurn() }
+    }
+
+    private func announceTurn(replay: Bool = false) {
         guard let turn else { return }
-        if let question {
-            if !question.options.isEmpty && settings.spokenChoices { speak(question.prompt) }
-            else { listen() }
+        if let question, !question.options.isEmpty, settings.voice && settings.spokenChoices {
+            speak(question.prompt)
+        } else if !replay && (suggestion != nil || question != nil) {
+            listen()
+        } else if let result = turn.completion, let instruction = turn.instruction {
+            speak(instruction + " " + ending(result), result: result)
         } else if let instruction = turn.instruction {
             speak(instruction)
         } else {
@@ -248,21 +260,51 @@ final class StealthMode {
         }
     }
 
-    private func speak(_ message: String, finish: Bool = false) {
+    private func ending(_ result: GameResult) -> String {
+        switch result {
+        case .checkmate: "Checkmate."
+        case .stalemate: "Stalemate."
+        case .insufficientMaterial: "Draw by insufficient material."
+        case .moveLimit: "Draw by the seventy-five move rule."
+        }
+    }
+
+    private func completeGame(_ result: GameResult) {
+        guard let study, study.position == position else { sync(); return }
+        // Only the player's final recommendation is provisional. A winning
+        // opponent reply (or terminal scan) has already reached the board.
+        if let turn, !turn.finish(in: study) {
+            pause("The position changed. Review the board before resuming.")
+            return
+        }
+        phase = .completed
+        detail = ending(result)
+        outputName = ""
+        releaseAudio()
+    }
+
+    private func speak(_ message: String, result: GameResult? = nil) {
         guard settings.headphones else {
-            if finish { stop(message: message) }
+            if let result { completeGame(result) }
             else { listen() }
             return
         }
+        cueDelivered = false
         guard checkOutput(AVAudioSession.sharedInstance().currentRoute) else { return }
         cancelWork()
         phase = .speaking
         detail = message
-        audio.speak(message) { [weak self] in
+        audio.speak(message) { [weak self] delivered in
             guard let self, phase == .speaking else { return }
-            if finish {
-                stop(message: message)
+            guard delivered, foreground else {
+                pause("Audio was interrupted. Resume to hear the move again.")
+                return
+            }
+            guard checkOutput(AVAudioSession.sharedInstance().currentRoute) else { return }
+            if let result {
+                completeGame(result)
             } else {
+                cueDelivered = true
                 work = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(170))
                     guard !Task.isCancelled else { return }
@@ -275,10 +317,11 @@ final class StealthMode {
     private func listen() {
         guard let turn else { return }
         cancelWork()
-        if !settings.voice || turn.endsGame {
+        cueDelivered = true
+        if !settings.voice {
             audio.resetCaptureEngine()
             phase = .waiting
-            detail = turn.endsGame ? "This move ends the game." : "Enter their reply on the board."
+            detail = "Enter their reply on the board."
             return
         }
         phase = .listening
@@ -379,7 +422,7 @@ final class StealthMode {
 
     func replay() {
         guard acceptsInput else { return }
-        if canReplay { announceTurn() }
+        if canReplay { announceTurn(replay: true) }
         else { listen() }
     }
 
@@ -408,7 +451,7 @@ final class StealthMode {
         handle(result, turn: turn)
     }
 
-    func finishRecommendation() {
+    private func finishRecommendation() {
         guard acceptsInput, let turn, let move = turn.recommendation else { return }
         apply(recommendation: move, reply: nil, to: turn.position)
     }
@@ -416,10 +459,17 @@ final class StealthMode {
     func undoReply() {
         guard canUndoReply, phase != .paused, phase != .starting else { return }
         study?.undo()
+        if phase == .completed {
+            // Returning to analysis avoids an automatic replay of the same
+            // terminal recommendation after the user intentionally undid it.
+            stop()
+            return
+        }
         sync()
     }
 
     func pauseSession() {
+        guard phase != .completed else { return }
         pause("Tap Resume when you’re ready.")
     }
 
@@ -438,24 +488,31 @@ final class StealthMode {
             apply(recommendation: turn.recommendation, reply: move, to: turn.position)
         case .suggest(let move):
             suggestion = move
-            question = nil
+            if question?.moves.contains(move) != true { question = nil }
             listen()
         case .clarify(let next):
-            suggestion = nil
-            let unchanged = question == next
-            question = next
-            if unchanged { listen() } else { announceTurn() }
+            offer(next)
         case .interpret(let candidates):
             interpret(transcript, candidates: candidates, turn: turn)
         case .unrelated: listen()
         }
     }
 
+    // A model's guess is only a tappable preview. Keep the legal choices
+    // available for natural follow-up speech regardless of model availability.
+    private func offer(_ next: VoiceMove.Question, preview: Move? = nil) {
+        let unchanged = question == next
+        question = next.options.isEmpty && preview != nil ? nil : next
+        suggestion = preview
+        if unchanged || next.options.isEmpty { listen() }
+        else { announceTurn() }
+    }
+
     private func interpret(_ text: String, candidates: [Move], turn: StealthTurn) {
         suggestion = nil
         let followUp = VoiceMove.clarify(candidates, in: turn.context)
         guard #available(iOS 26, *), VoiceMoveInterpreter.isAvailable, !candidates.isEmpty else {
-            handle(.clarify(followUp), turn: turn)
+            offer(followUp)
             return
         }
         cancelWork()
@@ -464,13 +521,13 @@ final class StealthMode {
         detail = ""
         settle = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard let self, !Task.isCancelled, phase == .interpreting else { return }
-            handle(.clarify(followUp), turn: turn)
+            guard let self, !Task.isCancelled, phase == .interpreting, study?.position == turn.position else { return }
+            offer(followUp)
         }
         work = Task { [weak self] in
             let move = await VoiceMoveInterpreter.propose(text, from: candidates, in: turn.context)
             guard let self, !Task.isCancelled, phase == .interpreting, study?.position == turn.position else { return }
-            handle(move.map(VoiceMove.Resolution.suggest) ?? .clarify(followUp), turn: turn)
+            offer(followUp, preview: move)
         }
     }
 
@@ -492,7 +549,7 @@ final class StealthMode {
         work = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(380))
             guard !Task.isCancelled, let self else { return }
-            if turn != nil { announceTurn() }
+            if turn != nil { resumeTurn() }
             else { sync() }
         }
     }

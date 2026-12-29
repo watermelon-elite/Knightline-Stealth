@@ -5,13 +5,14 @@ struct StealthTurn {
     let position: Position
     let recommendation: Move?
     let context: VoiceMove.Context
-    let endsGame: Bool
+    let completion: GameResult?
+    var endsGame: Bool { completion != nil }
 
     init(position: Position, recommendation: Move?, recentMoves: [PlayedMove], facing: Side) {
         self.position = position
         self.recommendation = recommendation
         let reply = recommendation.map { position.after($0) } ?? position
-        endsGame = reply.insufficientMaterial || reply.halfmoves >= 150 || reply.legalMoves().isEmpty
+        completion = ChessEngine.result(in: reply, legalMoves: reply.legalMoves())
         let suggested = recommendation.flatMap { PlayedMove($0, in: position) }
         context = VoiceMove.Context(position: reply, recentMoves: recentMoves + (suggested.map { [$0] } ?? []),
                                     facing: facing)
@@ -34,7 +35,9 @@ struct StealthTurn {
     }
 
     func action(text: String, alternatives: [String], final: Bool, question: VoiceMove.Question?) -> Action {
-        guard final else { return .wait }
+        // Punctuation is lost in word tokenization. A question must never
+        // turn into an instruction to undo, stop or advance the position.
+        guard final, !text.contains("?") else { return .wait }
         let words = VoiceMove.words(text)
         if question == nil && Self.correctionPrefixes.contains(where: { words.starts(with: $0) }) {
             return .correct
@@ -49,6 +52,7 @@ struct StealthTurn {
         default:
             guard !endsGame else { return .wait }
             let result = VoiceMove.resolve(text, alternatives: alternatives, in: context, answering: question)
+            if case .clarify(let next) = result, next.options.isEmpty || next == question { return .wait }
             return result == .unrelated ? .wait : .resolve(result)
         }
     }
@@ -63,7 +67,7 @@ struct StealthTurn {
         let words = VoiceMove.words(text)
         guard let prefix = correctionPrefixes.first(where: { words.starts(with: $0) }) else { return nil }
         let tokens = prefix.last == "other" ? Array(words.dropFirst()) : Array(words.dropFirst(prefix.count))
-        guard !tokens.isEmpty, !text.hasSuffix("?") else { return nil }
+        guard !tokens.isEmpty, !text.contains("?") else { return nil }
         let old = previous.move
         let moves = context.position.legalMoves()
         let phrase = tokens.joined(separator: " ")

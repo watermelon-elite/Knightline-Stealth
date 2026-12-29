@@ -23,9 +23,11 @@ Knightline previews your suggested move, then checks the opponent’s reply agai
 | Advance the same piece | “You pushed that pawn again.” |
 | Make a capture | “Your dark bishop took my knight.” |
 | Recapture | “You took it back.” |
+| Pin a knight | “Now your dark bishop is pinning my knight.” |
+| Block a check | “You blocked that check with the knight on the left.” |
 | Castle kingside | “You castled short.” |
 
-If more than one legal move fits, Knightline keeps those candidates. Add a detail like “the left one” or “two forward,” or tap a choice. Turn off **Read short choices aloud** to keep follow-ups on screen. A tentative interpretation stays on screen until you select it or describe the move more clearly.
+If more than one legal move fits, add a detail or tap a choice. In the [Opera Game](Tests/GameTranscripts.swift), the same knight can block a check on two different squares. “Just one step forward” picks the right one. Turn off **Read short choices aloud** to keep follow-ups on screen. A tentative interpretation stays on screen until you select it or describe the move more clearly.
 
 <br clear="right">
 
@@ -36,6 +38,8 @@ If more than one legal move fits, Knightline keeps those candidates. Add a detai
 3. Play the suggestion, then describe or enter their reply. **Undo** lets you re-enter the last reply. To correct a detail directly, try “I meant the queen pawn two” or “I meant only one.”
 
 **Repeat**, **scratch that**, **take that back** and **stop listening** are optional voice controls. With voice and headphone audio active, the eye button hides the board and move text while keeping the microphone status, pause and stop controls visible.
+
+If the suggested move ends the game, Knightline records it when the last cue finishes or appears in silent mode. Listening stops automatically. **Undo** returns you to the position before that move.
 
 ### Audio and privacy
 
@@ -62,13 +66,12 @@ Select the **Knightline** scheme and an iOS 17+ device or simulator. For a physi
 ### Run the regression suite
 
 ```sh
-xcrun swiftc -swift-version 6 Knightline/Position.swift Knightline/VoiceMove.swift \
-  Knightline/VoiceChoices.swift Knightline/StealthTurn.swift Tests/*.swift \
-  -o /tmp/knightline-voice-tests
-/tmp/knightline-voice-tests
+./Tests/run.sh
 ```
 
-The suite replays an opening from both seats, follows every branch of the choice prompts across 32 positions and checks 59 unrelated phrases against 96 positions. These are text and move-logic checks. They do not measure real-world microphone accuracy.
+The suite plays **12 games to checkmate**, six as White and six as Black. Four [recorded lines](Tests/GameTranscripts.swift) are replayed from both sides. In four [engine games](Tests/EngineGameTests.swift), Knightline chooses its own moves at a fixed search depth of one for reproducibility.
+
+Across those fixtures, 112 of 118 replies resolve on the first remark. Six need one extra detail. The [test harness](Tests/FullGameTests.swift) checks each position, rejects requests for spoken approval and tests background speech while a choice is pending. These tests start with text at the speech recognizer’s output. Use a physical iPhone to check recognition, headset routing and interruptions.
 
 ### Scanner model
 

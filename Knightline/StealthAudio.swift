@@ -39,7 +39,7 @@ final class StealthAudio: NSObject, AVSpeechSynthesizerDelegate {
     private var cancelAnalysis: (() -> Void)?
     private var captureID = UUID()
     private var speakingID: ObjectIdentifier?
-    private var didFinishSpeaking: (() -> Void)?
+    private var didFinishSpeaking: ((Bool) -> Void)?
     private var sessionActive = false
 
     override init() {
@@ -96,7 +96,7 @@ final class StealthAudio: NSObject, AVSpeechSynthesizerDelegate {
         sessionActive = false
     }
 
-    func speak(_ text: String, finished: @escaping () -> Void) {
+    func speak(_ text: String, finished: @escaping (Bool) -> Void) {
         stopListening()
         stopSpeaking()
         let utterance = AVSpeechUtterance(string: text)
@@ -114,20 +114,20 @@ final class StealthAudio: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        completeSpeech(ObjectIdentifier(utterance))
+        completeSpeech(ObjectIdentifier(utterance), delivered: true)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        completeSpeech(ObjectIdentifier(utterance))
+        completeSpeech(ObjectIdentifier(utterance), delivered: false)
     }
 
-    private nonisolated func completeSpeech(_ id: ObjectIdentifier) {
+    private nonisolated func completeSpeech(_ id: ObjectIdentifier, delivered: Bool) {
         Task { @MainActor in
             guard speakingID == id else { return }
             speakingID = nil
             let finished = didFinishSpeaking
             didFinishSpeaking = nil
-            finished?()
+            finished?(delivered)
         }
     }
 

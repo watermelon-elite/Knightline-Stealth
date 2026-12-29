@@ -1,6 +1,32 @@
 import Foundation
 
 extension VoiceMoveTests {
+    @MainActor static func completionTests() {
+        let stalemate = board([("f7", .white, .king), ("g5", .white, .queen), ("h8", .black, .king)],
+                              includeKings: false)
+        let capture = board([("a2", .black, .rook)])
+        let late = Position(board: board([("b2", .white, .rook)]).board, halfmoves: 149)
+        let draws: [(Position, Move, GameResult)] = [
+            (stalemate, move("g5", "g6"), .stalemate),
+            (capture, move("a1", "a2"), .insufficientMaterial),
+            (late, move("b2", "b3"), .moveLimit)
+        ]
+        for (position, last, reason) in draws {
+            precondition(position.issue == nil && position.legalMoves().contains(last))
+            let study = Study(position: position, side: .white)
+            let turn = StealthTurn(position: position, recommendation: last, recentMoves: [], facing: .white)
+            precondition(turn.completion == reason && study.position == position && !study.canUndo)
+            precondition(turn.finish(in: study) && study.position == position.after(last))
+            precondition(!turn.finish(in: study))
+            let analysis = try! ChessEngine.analyze(study.position)
+            precondition(analysis.best == nil && analysis.result == reason && analysis.odds == .drawn)
+            study.undo()
+            precondition(study.position == position && study.recentMoves.isEmpty && !study.canUndo)
+            study.setTurn(.black)
+            precondition(!turn.finish(in: study))
+        }
+    }
+
     static func turnTests() {
         let opening = move("e2", "e4")
         let turn = StealthTurn(position: .initial, recommendation: opening, recentMoves: [], facing: .white)
@@ -13,6 +39,14 @@ extension VoiceMoveTests {
         precondition(turn.boardInput(from: reply.from, to: reply.to) == .move(reply))
         precondition(turn.boardInput(from: square("e7"), to: square("e4")) == .unrelated)
         let vague = requireQuestion("You pushed your king pawn", turn.context)
+        for text in ["Take that back? ", "Played?", "I made the move?", "Undo that?", "Start over?",
+                     "You mirrored me?", "Did you push your king pawn", "I meant only one?",
+                     "You're going to push your king pawn up two", "You're about to move your queen pawn",
+                     "So you plan to take my pawn", "You were going to mirror me"] {
+            for current in [nil, vague] {
+                precondition(turn.action(text: text, alternatives: ["two"], final: true, question: current) == .wait, text)
+            }
+        }
         for text in [clear, "played", "undo that", "stop listening", "two", "the left bishop"] {
             precondition(turn.action(text: text, alternatives: [], final: false, question: vague) == .wait)
         }
@@ -43,5 +77,27 @@ extension VoiceMoveTests {
         let end = StealthTurn(position: mate, recommendation: move("d8", "h4"), recentMoves: [], facing: .black)
         precondition(end.endsGame && end.context.position.inCheck(.white))
         precondition(!end.instruction!.contains("?") && !end.instruction!.contains("played"))
+
+        let castlePosition = board([("e1", .white, .king), ("h1", .white, .rook), ("e8", .black, .king)],
+                                   includeKings: false, rights: .both(for: .white))
+        let castle = StealthTurn(position: castlePosition, recommendation: nil, recentMoves: [], facing: .black)
+        for text in ["I castled short", "I was going to castle", "I love that castle", "That castle is beautiful",
+                     "Those castles look nice", "I think those castles look pretty",
+                     "You're thinking of castling", "You're going to castle", "That was my castle",
+                     "You were about to castle", "Is that a castle", "Are you sure you castled"] {
+            precondition(castle.action(text: text, alternatives: [], final: true, question: nil) == .wait, text)
+        }
+        expect("You just castled", castle.context, .move(move("e1", "g1")))
+        expect("You're castling short", castle.context, .move(move("e1", "g1")))
+
+        let line = [opening, reply, move("g1", "f3"), move("d7", "d6"), move("d2", "d4")]
+        let beforePin = line.reduce(Position.initial) { $0.after($1) }
+        let pin = move("c8", "g4")
+        expect("You pinned my knight", .init(position: beforePin), .move(pin))
+        let afterPin = beforePin.after(pin).after(move("a2", "a3"))
+        let pinned = StealthTurn(position: afterPin, recommendation: nil, recentMoves: [], facing: .white)
+        for text in ["Your bishop is still pinning my knight", "Your bishop is pinning my knight"] {
+            precondition(pinned.action(text: text, alternatives: [], final: true, question: nil) == .wait, text)
+        }
     }
 }

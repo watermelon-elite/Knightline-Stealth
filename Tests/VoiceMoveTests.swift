@@ -2,7 +2,9 @@ import Foundation
 
 @main
 struct VoiceMoveTests {
-    static func main() {
+    @MainActor static func main() {
+        fullGameTests()
+        engineGameTests()
         coordinatesAndSpecialMoves()
         continuingWithTheSamePiece()
         capturesAndClarification()
@@ -10,6 +12,7 @@ struct VoiceMoveTests {
         choiceTests()
         conversationalTests()
         turnTests()
+        completionTests()
         replayTests()
         backgroundSpeechTests()
         print("Voice move regression checks passed.")
@@ -94,6 +97,7 @@ struct VoiceMoveTests {
         let one = VoiceMove.Context(position: board(pieces, turn: .black))
         let capture = move("b4", "c3")
         expect("You took my knight with your bishop", one, .move(capture))
+        expect("Your bishop took my knight, mate", one, .move(capture))
         expect("Your bishop captured my horse", one, .move(capture))
         expect("My knight was taken by your bishop", one, .move(capture))
         expect("Your bishop grabbed my knight on C3", one, .move(capture))

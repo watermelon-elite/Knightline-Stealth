@@ -22,7 +22,7 @@ The app gives the recognizer the current choices, conversational phrases, chess 
 | Ask about the detail that distinguishes candidates | Ambiguity can persist even with perfect transcription. Knightline groups legal candidates by origin, destination, distance, promotion, or castling side. Each choice covers a disjoint subset of candidates. The app retains the narrower set after each reply so “the left bishop” or “two squares” can complete a move without restating it. [Clarification research](https://aclanthology.org/2024.eacl-long.16/) |
 | Handle unfamiliar wording on eligible phones | When the local parser encounters unfamiliar wording, Apple’s on-device Foundation Models can suggest an interpretation. Guided generation limits the answer to a supplied legal move ID or “unclear.” A legal ID may still be wrong. Model suggestions appear as a tappable preview without advancing the position. After four seconds, the app falls back to local choices. This path requires Apple Intelligence and a ready system model. [Apple guided generation](https://developer.apple.com/documentation/foundationmodels/generating-swift-data-structures-with-guided-generation) · [Model availability](https://developer.apple.com/documentation/foundationmodels/generating-content-and-performing-tasks-with-foundation-models) |
 
-The fast path interprets the speaker’s words as constraints on legal moves. “Your” refers to the opponent. “My” refers to the player. “Up” and “forward” follow the moving side’s direction, and “left” and “right” follow the board view. Explicit movement, capture targets, recent-piece references, check, and short answers can apply automatically when one finalized interpretation fits. Strategic descriptions such as protecting a queen remain provisional because the phrase can describe an intention as well as a board fact.
+The fast path interprets the speaker’s words as constraints on legal moves. “Your” refers to the opponent. “My” refers to the player. “Up” and “forward” follow the moving side’s direction, and “left” and “right” follow the board view. Explicit movement, capture targets, recent-piece references, check, and short answers can apply automatically when one finalized interpretation fits. A new attack, defense or pin can identify a move when only one legal move creates it. Language that describes a possible intention, such as “to protect your queen,” still produces a preview. The parser filters questions, plans and comments about unchanged positions before they can advance play.
 
 | Spoken description | Result |
 | --- | --- |
@@ -31,10 +31,10 @@ The fast path interprets the speaker’s words as constraints on legal moves. �
 | “You pushed your king’s pawn.” | When both advances are legal, offers “One or two” and accepts “two squares” by itself. |
 | “You took it back.” | Checks whether the player just captured a piece and uses that move’s destination to resolve the recapture. |
 | “Your bishop went back to protect your queen.” | Looks for a legal retreat that leaves the bishop defending its own queen. A unique inference stays on screen as a suggestion. Multiple candidates yield a choice. |
-| “Okay, you moved from C2 to C5.” | Checks both squares and asks for clarification if the move is illegal in the current position. |
+| “Okay, you moved from C2 to C5.” | Finds no legal move in the initial position, leaves the board unchanged and keeps listening. |
 | “Kingside castle,” “Pawn from A7 to A8, promote to knight,” “Repeat,” and “Stop listening.” | Explicit coordinates, special moves, and session controls remain available. |
 
-After the app announces its recommendation, it interprets the opponent’s reply against the position that would result from playing it. A valid reply commits both moves in order. “Played” optionally commits the recommendation by itself. A game-ending recommendation shows a Finish game button and stops microphone capture. Undo restores the position and its recent-move context. A correction beginning with “I meant” is evaluated against the position before the last reply. Replacement requires a single legal match. Editing the position clears references to earlier pieces. A pending clarification is tied to the board it described and is discarded when that board changes.
+After the app announces its recommendation, it interprets the opponent’s reply against the position that would result from playing it. A valid reply commits both moves in order. “Played” optionally commits the recommendation by itself. A game-ending recommendation is recorded once the final audio cue finishes, or immediately on visual presentation in silent mode. A canceled cue leaves the recommendation pending. A completed session releases the microphone, restores the previous auto-lock setting and keeps the board hidden if the player selected compact mode. Undo restores the position and its recent-move context. A correction beginning with “I meant” is evaluated against the position before the last reply. Replacement requires a single legal match. Editing the position clears references to earlier pieces. A pending clarification is tied to the board it described and is discarded when that board changes.
 
 The local parser and legal move list run on every supported device. The optional language model runs only on the device and receives a short transcript, recent move summaries, and legal candidates. Both paths validate the actual move against the current position before changing the board.
 
@@ -55,11 +55,23 @@ The local parser and legal move list run on every supported device. The optional
 | Built-in audio, AirPods in HFP, wired headset, and background conversation | Transcription survives route changes, prompts never feed back as commands, and headset removal leaves voice paused. Test the fallback after at least 90 seconds of idle listening. |
 | Incoming call, Siri, lock, app switch, and long foreground play | The board is preserved through pauses and the previous auto-lock behavior returns after stopping. Measure accuracy and latency with a noisy room as well as a quiet room. |
 
-Run the text-to-move regression cases from the project directory.
+## Reproducible conversation tests
 
-```sh
-xcrun swiftc -swift-version 6 Knightline/Position.swift Knightline/VoiceMove.swift Knightline/VoiceChoices.swift Knightline/StealthTurn.swift Tests/*.swift -o /tmp/knightline-voice-tests
-/tmp/knightline-voice-tests
-```
+Run `./Tests/run.sh` from the project directory with Xcode installed. The [full-game harness](Tests/FullGameTests.swift) passes the player's remarks through the same turn parser and study history used by the app. It checks partial and final text separately and compares the board after every exchange. Reference squares are used only to set up recorded recommendations and verify moves. No test reply uses notation, a numbered menu selection, spoken approval, touch input or a language model.
 
-The text suite exercises board inference and clarification, all offered paths over 32 successive positions, a 12-ply opening from both seats and 59 background phrases across 96 positions. The background check counts automatic moves only. It does not measure how often unrelated speech displays choices or how often a recognizer mistranscribes a phrase. Microphone accuracy, interpreter latency, and headphone routing need a physical iPhone.
+| Test set | White runs | Black runs | Plies | Opponent replies | Extra remarks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Four recorded games](Tests/GameTranscripts.swift), played once from each seat | 4 | 4 | 134 | 67 | 2 |
+| [Engine-selected recommendations](Tests/EngineGameTests.swift) against scripted replies | 2 | 2 | 104 | 51 | 4 |
+| **Total** | **6** | **6** | **238** | **118** | **6** |
+
+All 12 runs reach the expected checkmate. The recorded games include wins and losses for the player. The engine games use depth one so the positions stay reproducible. They include en passant and promotion to deliver mate. The test checks the engine's completed depth and fails if a search times out before that depth. Separate tests verify stalemate, insufficient material, the 75-move limit, Undo and stale final recommendations.
+
+Two examples illustrate the changes from successive replays.
+
+- In Légal’s mate, “your queen pawn’s backing it up” refers to the last piece moved by that side. A candidate pawn move must newly defend that piece. A later knight move has two legal destinations that defend the same pawn, so “the bigger jump forward” supplies the missing detail.
+- In the en passant game, “It went up” previously selected a capture while a question was pending. The parser now leaves the candidates alone until it hears a useful detail such as “She went sideways across the board.”
+
+The suite checks the same remarks with synthetic spelling changes, including dropped punctuation, numeral substitutions and “night” for “knight.” It also exercises 770 choice paths over 32 positions and a separate 12-ply opening from both seats. Each of [100 background phrases](Tests/BackgroundSpeechTests.swift) must have no effect across 96 positions and during each of the six full-game follow-ups. These 10,200 checks cover automatic moves, controls, clarification prompts and previews.
+
+These are regression fixtures used during development. Their results describe the tested lines only. The suite begins with transcript text and does not measure microphone accuracy, speech timing, audio leakage or behavior during a real phone call. Use the device checks above for those measurements.

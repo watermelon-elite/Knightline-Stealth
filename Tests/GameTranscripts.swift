@@ -1,0 +1,81 @@
+extension VoiceMoveTests {
+    // Spoken from the seat facing the mover. Only the two reference columns
+    // contain squares. The speech column is independent of the app's prompts.
+    static let gameTranscripts: [(name: String, moves: [(from: String, to: String, speech: String)])] = [
+        ("Légal’s mate", [
+            ("e2", "e4", "There goes your king pawn into the middle."),
+            ("e7", "e5", "Looks like you’re copying me."),
+            ("g1", "f3", "Oh, now your knight’s attacking that pawn."),
+            ("d7", "d6", "And your queen pawn’s backing it up."),
+            ("f1", "c4", "Your light bishop’s eyeing that pawn by my king."),
+            ("c8", "g4", "Ah, you pinned my knight."),
+            ("b1", "c3", "Out comes the other knight toward the middle."),
+            ("b8", "c6", "So your queen’s knight is defending your king pawn too.|The bigger jump forward."),
+            ("f3", "e5", "You took my king pawn with your knight anyway."),
+            ("g4", "d1", "Oh wow, you went ahead and took my queen."),
+            ("c4", "f7", "And now your bishop takes my pawn with check."),
+            ("e8", "e7", "So your king had to move."),
+            ("c3", "d5", "That’s mate with the other knight.")
+        ]),
+        ("Scholar’s mate", [
+            ("e2", "e4", "Oh, you opened with the king’s pawn straight into the center."),
+            ("e7", "e5", "You went for the same opening as me."),
+            ("d1", "h5", "Out comes your queen, all the way to the edge."),
+            ("b8", "c6", "You brought out your queen’s knight and now it guards that pawn."),
+            ("f1", "c4", "You’ve got your light bishop aiming at the pawn next to my king."),
+            ("g8", "f6", "And now your other knight’s chasing my queen."),
+            ("h5", "f7", "Wow, your queen took the pawn by my king. That’s mate.")
+        ]),
+        ("Opera Game", [
+            ("e2", "e4", "So you opened with your king’s pawn in the center."),
+            ("e7", "e5", "Oh, you mirrored me."),
+            ("g1", "f3", "Your king’s knight came two forward toward the middle."),
+            ("d7", "d6", "You only pushed the pawn in front of your queen up one."),
+            ("d2", "d4", "Your queen pawn went straight into the center too."),
+            ("c8", "g4", "You brought your light bishop out to pin my knight."),
+            ("d4", "e5", "Your queen pawn just took my king pawn."),
+            ("g4", "f3", "So your bishop took my knight after all."),
+            ("d1", "f3", "You took it back with the queen."),
+            ("d6", "e5", "And your pawn picked off my pawn in the middle."),
+            ("f1", "c4", "You brought your light bishop three steps out."),
+            ("g8", "f6", "Your knight on the right came two forward toward the center."),
+            ("f3", "b3", "You slid your queen four squares to the right."),
+            ("d8", "e7", "Your queen came one step forward on the diagonal."),
+            ("b1", "c3", "Your other knight came two forward toward the center."),
+            ("c7", "c6", "You nudged your queen’s bishop pawn up one."),
+            ("c1", "g5", "Now your dark bishop is pinning my knight."),
+            ("b7", "b5", "You pushed your queenside knight pawn up two."),
+            ("c3", "b5", "Oh, you grabbed my knight pawn with your knight."),
+            ("c6", "b5", "You took my knight with that pawn."),
+            ("c4", "b5", "Your bishop took it back with check."),
+            ("b8", "d7", "You blocked that check with the knight on the left.|Just one step forward."),
+            ("e1", "c1", "So you castled on the long side."),
+            ("a8", "d8", "You slid the rook three spaces to the right."),
+            ("d1", "d7", "You gave up your rook for my knight."),
+            ("d8", "d7", "You took it right back with your rook."),
+            ("h1", "d1", "You slid your last rook four squares to the right."),
+            ("e7", "e6", "Your queen moved one step straight forward."),
+            ("b5", "d7", "Your bishop took my rook and checked me."),
+            ("f6", "d7", "You got my bishop with your knight."),
+            ("b3", "b8", "You went straight up with your queen and gave me check."),
+            ("d7", "b8", "Your knight just took my queen."),
+            ("d1", "d8", "And that’s checkmate with your rook.")
+        ]),
+        ("Blackburne Shilling trap", [
+            ("e2", "e4", "You pushed the pawn in front of your king up two."),
+            ("e7", "e5", "You made the same move as me."),
+            ("g1", "f3", "You brought your left knight two forward toward the center."),
+            ("b8", "c6", "Your queen’s knight came in toward the middle."),
+            ("f1", "c4", "Your light bishop came three steps forward."),
+            ("c6", "d4", "You jumped into the center with that same knight."),
+            ("f3", "e5", "You snagged my king’s pawn with your knight."),
+            ("d8", "g5", "Your queen came three steps down the diagonal."),
+            ("e5", "f7", "You took my king’s bishop pawn with the same knight."),
+            ("g5", "g2", "There goes my kingside knight pawn, your queen took it."),
+            ("h1", "f1", "Your rook moved two spaces to the right."),
+            ("g2", "e4", "Your queen grabbed my king pawn with check."),
+            ("c4", "e2", "You dropped your bishop back to block the check."),
+            ("d4", "f3", "You mated me with that knight.")
+        ])
+    ]
+}

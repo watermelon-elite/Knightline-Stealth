@@ -69,7 +69,7 @@ enum VoiceMove {
     ]
     private static let tradeWords: Set<String> = ["traded", "swapped", "exchanged", "trades", "swaps", "exchanges"]
     private static let protectionWords: Set<String> = ["protect", "protects", "protecting", "defend", "defends", "defending", "guard", "guards", "guarding", "cover", "covers", "covering"]
-    private static let attackWords: Set<String> = ["attack", "attacked", "attacks", "attacking", "threaten", "threatens", "threatening", "threatened", "targeting", "forked", "pinning", "pinned"]
+    private static let attackWords: Set<String> = ["attack", "attacked", "attacks", "attacking", "threaten", "threatens", "threatening", "threatened", "targeting", "aiming", "eyeing", "chasing", "chased", "forked", "pin", "pins", "pinning", "pinned"]
     private static let promotionWords: Set<String> = ["promote", "promotes", "promoted", "promotion", "underpromoted"]
     private static let uncertainWords: Set<String> = [
         "not", "don't", "didn't", "maybe", "could", "might", "or", "should", "would", "if", "can",
@@ -82,6 +82,17 @@ enum VoiceMove {
         "this", "that", "a", "an", "just", "did", "my", "as", "to", "from", "yeah", "white", "black"
     ]
     private static let clarification = Question(prompt: "Add a detail or use the board.")
+    // Plans, habits, near misses and unchanged positions aren't move reports.
+    private static let nonMovePhrases = [
+        ["going", "to"], ["about", "to"], ["plan", "to"], ["planning", "to"],
+        ["want", "to"], ["wanted", "to"], ["thinking", "of"], ["thinking", "about"],
+        ["used", "to"], ["thought", "about"], ["you'll"], ["you'd"], ["they'll"], ["let's"],
+        ["almost"], ["nearly"], ["still"], ["always"], ["usually"], ["normally"]
+    ]
+    private static let contractions: [String: String] = {
+        let words = uncertainWords.filter { $0.contains("'") } + ["you've", "that's", "you're", "i've", "i'm", "let's"]
+        return Dictionary(uniqueKeysWithValues: words.map { ($0.replacingOccurrences(of: "'", with: ""), $0) })
+    }()
 
     static let vocabulary = PieceKind.allCases.map(\.name) + [
         "kingside castle", "queenside castle", "en passant", "same pawn", "pawn up again", "one square",
@@ -93,6 +104,54 @@ enum VoiceMove {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .split { !$0.isASCII || (!($0.isLetter || $0.isNumber) && $0 != "=" && $0 != "'") }
             .map(String.init)
+    }
+
+    // Speech recognition often collapses “knight is” to “knight’s”. Keep a
+    // possessive before another piece name, as in “king’s bishop pawn”.
+    private static func descriptionWords(_ text: String) -> [String] {
+        var tokens = words(text).map { contractions[$0] ?? $0 }
+        for i in tokens.indices where tokens[i].hasSuffix("'s") {
+            let noun = String(tokens[i].dropLast(2))
+            guard kind(noun) != nil else { continue }
+            let next = tokens.dropFirst(i + 1).first
+            if next.flatMap(kind) == nil && next != "side" { tokens[i] = noun }
+        }
+        // A leading victim may be resumed by “it”: “There goes my rook,
+        // your bishop took it.” Parse the two owners as separate noun phrases.
+        if let mine = tokens.firstIndex(of: "my"),
+           let yours = tokens[(mine + 1)...].firstIndex(of: "your"),
+           let take = tokens[(yours + 1)...].firstIndex(where: captureWords.contains),
+           tokens.dropFirst(take + 1).first == "it",
+           tokens[mine..<yours].contains(where: { kind($0) != nil }),
+           tokens[yours..<take].contains(where: { kind($0) != nil }),
+           !tokens.contains(where: uncertainWords.contains) {
+            tokens = Array(tokens[yours...take]) + tokens[mine..<yours] + tokens.dropFirst(take + 2)
+        }
+        if let right = tokens.firstIndex(of: "right"), tokens.dropFirst(right + 1).first == "back" {
+            tokens.remove(at: right)
+        }
+        return tokens
+    }
+
+    // Retain the recognizer's "night" spelling only with evidence of chess.
+    // A time reference can otherwise sound like a direction or capture.
+    private static func nightIsPiece(_ tokens: [String], answering: Bool) -> Bool {
+        guard let i = tokens.firstIndex(where: { $0 == "night" || $0 == "nights" }) else { return true }
+        if answering && tokens.count == 1 { return true }
+        let before = tokens[..<i]
+        let after = tokens[(i + 1)...]
+        if before.last == "all" || after.first == "off" || after.first == "before" { return false }
+        if tokens.contains(where: {
+            ($0 != "night" && $0 != "nights" && kind($0) != nil) || attackWords.contains($0) ||
+                protectionWords.contains($0) || ["checkmate", "mate", "mated", "check"].contains($0)
+        }) { return true }
+        if after.contains(where: ["inward", "inside", "rim", "edge", "center", "centre", "middle", "forward"].contains) {
+            return true
+        }
+        if let last = before.last, ["my", "your", "their", "left", "right", "other", "same"].contains(last) {
+            return tokens.contains(where: { moveWords.contains($0) || captureWords.contains($0) })
+        }
+        return false
     }
 
     static func hints(for position: Position) -> [String] {
@@ -108,17 +167,20 @@ enum VoiceMove {
     static func resolve(
         _ text: String, in context: Context, answering question: Question? = nil
     ) -> Resolution {
-        var tokens = words(text)
+        var tokens = descriptionWords(text)
         if tokens.starts(with: ["it", "was"]) { tokens.removeFirst(2) }
-        guard !tokens.isEmpty else { return .unrelated }
+        guard !tokens.isEmpty, nightIsPiece(tokens, answering: question != nil) else { return .unrelated }
         let position = context.position
         let locations = squares(in: tokens)
-        let uncertain = tokens.contains(where: uncertainWords.contains) || text.trimmingCharacters(in: .whitespaces).hasSuffix("?")
+        let uncertain = tokens.contains(where: uncertainWords.contains) || text.contains("?")
+        if tokens.indices.contains(where: { i in nonMovePhrases.contains { tokens[i...].starts(with: $0) } }) {
+            return .unrelated
+        }
         if ["yes", "yeah", "correct", "no", "okay"].contains(tokens.joined(separator: " ")) {
             return .unrelated
         }
-        if tokens.starts(with: ["did", "you"]) || tokens.starts(with: ["are", "you"]) ||
-            tokens.starts(with: ["do", "you"]) { return .unrelated }
+        if tokens.dropFirst().first == "you", let first = tokens.first,
+           ["did", "are", "do", "have", "were", "had"].contains(first) { return .unrelated }
         let corrected = ["actually", "instead", "meant"].contains(where: tokens.contains)
         let notation = tokens.count == 1 && tokens[0].wholeMatch(of: #/[kqnbr]?[a-h]?[1-8]?x?[a-h][1-8](?:=?[qrbn])?/#) != nil
 
@@ -133,6 +195,15 @@ enum VoiceMove {
         let castleNotation = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
         if castle || ["o-o", "o-o-o", "0-0", "0-0-0"].contains(castleNotation) {
             guard !uncertain else { return .clarify(clarification) }
+            if castle {
+                guard !tokens.contains(where: ["i", "i'm", "i've", "my", "we", "our"].contains) else { return .unrelated }
+                // A bare noun in "I like that castle" isn't a declaration.
+                let modifiers = ["short", "long", "king", "queen", "kingside", "queenside", "side", "castle", "castling", "castles"]
+                let declared = tokens.contains("castled") || tokens.starts(with: ["you're", "castling"]) ||
+                    (tokens.contains("castles") && tokens.contains(where: ["white", "black", "he", "she"].contains))
+                guard declared ||
+                        tokens.allSatisfy(modifiers.contains) else { return .unrelated }
+            }
             let wing = castleWing(tokens) ?? (castleNotation == "o-o-o" || castleNotation == "0-0-0" ? 2 :
                                               (castleNotation == "o-o" || castleNotation == "0-0" ? 6 : nil))
             return match(legal.filter { isCastle($0, in: position) && (wing == nil || $0.to.file == wing) }, in: context)
@@ -147,6 +218,14 @@ enum VoiceMove {
         let hasPiece = description.mover != nil || description.target != nil
         let hasAction = description.hasAction || !locations.isEmpty
         guard hasAction || hasPiece || (question != nil && description.hasConstraint) else { return .unrelated }
+        if !hasPiece && !description.isComplete && locations.isEmpty && question == nil { return .unrelated }
+        if question != nil && !hasPiece && locations.isEmpty && !description.isComplete {
+            // "It went up" and "you moved it" can otherwise silently choose a
+            // capture while waiting for a detail. A bare direction or a measured
+            // step can still answer a movement question.
+            if tokens.contains("it") && description.stepCount == nil { return .unrelated }
+            if tokens.suffix(2).elementsEqual(["middle", "one"]) { return .unrelated }
+        }
         guard !uncertain, locations.count <= 2 else {
             return .clarify(question ?? clarification)
         }
@@ -159,7 +238,7 @@ enum VoiceMove {
         // Direction and piece words occur in ordinary conversation. Accept them
         // alone as short details, but don't mine a longer sentence for one.
         if locations.isEmpty && !description.isComplete {
-            let allowed = ["out", "in", "side", "from", "towards", "toward", "back", "nearer", "farther",
+            let allowed = ["out", "in", "sideways", "across", "board", "straight", "side", "from", "towards", "toward", "back", "nearer", "farther",
                            "dark", "light", "squared", "square", "left", "right", "leftmost", "rightmost",
                            "queen's", "king's", "kingside", "queenside", "inward", "outward", "edge",
                            "middle", "center", "centre", "inside", "outside", "forward", "ahead", "up", "rim",
@@ -190,16 +269,20 @@ enum VoiceMove {
             return .clarify(question ?? clarification)
         }
         if !description.hasConstraint { return .unrelated }
+        if legal.count == 1 && candidates.count == 1 && hasPiece &&
+            tokens.joined(separator: " ").hasSuffix(" had to move") {
+            return .move(candidates[0])
+        }
         if answering {
             guard !candidates.isEmpty, candidates.count < pending.count else { return .unrelated }
-            return match(candidates, in: context, suggest: description.isStrategic)
+            return match(candidates, in: context, suggest: description.isInferred)
         }
         let unparsedWording = tokens.contains { !filler.contains($0) && $0 != "out" && !moveWords.contains($0) && kind($0) == nil }
         if !description.isComplete && unparsedWording && !description.origin.isSpecified {
             guard hasPiece else { return .unrelated }
             return .interpret(candidates)
         }
-        return match(candidates, in: context, suggest: description.isStrategic || !description.isComplete)
+        return match(candidates, in: context, suggest: description.isInferred || !description.isComplete)
     }
 
     static func resolve(
@@ -244,6 +327,17 @@ enum VoiceMove {
             let selected = question.moves.filter(predicate)
             guard !selected.isEmpty && selected.count < question.moves.count else { return .clarify(question) }
             return match(selected, in: context)
+        }
+        // Compare only the outstanding candidates, from the moving side.
+        let comparison = short.starts(with: ["you", "went"]) ? short.dropFirst(2) : short[...]
+        if ["bigger jump forward", "longer jump forward", "farther forward", "further forward",
+            "shorter jump forward", "smaller jump forward"].contains(comparison.joined(separator: " ")) {
+            let shorter = ["shorter", "smaller"].contains(comparison.first ?? "")
+            func forward(_ move: Move) -> Int { (move.to.row - move.from.row) * context.position.turn.pawnStep }
+            let distances = question.moves.map(forward).filter { $0 > 0 }
+            if let distance = shorter ? distances.min() : distances.max() {
+                return narrow { forward($0) == distance }
+            }
         }
         if let square = locations.first, !tokens.contains(where: moveWords.contains) {
             let origin = tokens.contains("from") || (!tokens.contains("to") && focus == .origin)
@@ -294,7 +388,7 @@ enum VoiceMove {
         let to: Square?
         let sourceFile: Int?
         let promotion: PieceKind?
-        let direction: Direction?
+        let directions: [Direction]
         let stepCount: Int?
         let countedRows: Bool
         let captures: Bool
@@ -303,9 +397,14 @@ enum VoiceMove {
         let takesPreviousPiece: Bool
         let checks: Bool
         let mates: Bool
+        let blocksCheck: Bool
         let mirrors: Bool
         let defends: Bool
         let attacksTarget: Bool
+        let pins: Bool
+        let isInferred: Bool
+        let refersToLastTarget: Bool
+        let backsUpLastPiece: Bool
         let reusesPiece: Bool
         let changesPiece: Bool
         let hasAction: Bool
@@ -313,28 +412,38 @@ enum VoiceMove {
 
         var isStrategic: Bool { defends || attacksTarget }
         var hasConstraint: Bool {
-            mover != nil || from != nil || to != nil || sourceFile != nil || direction != nil || stepCount != nil ||
-                captures || checks || isStrategic || reusesPiece || promotion != nil || mirrors || origin.isSpecified
+            mover != nil || from != nil || to != nil || sourceFile != nil || !directions.isEmpty || stepCount != nil ||
+                captures || checks || blocksCheck || isStrategic || reusesPiece || promotion != nil || mirrors || origin.isSpecified
         }
 
         init(tokens: [String], locations: [(square: Square, index: Int)]) {
-            let trade = tokens.firstIndex(where: tradeWords.contains)
+            let sacrifice = tokens.indices.first { i in
+                ["gave", "giving", "give"].contains(tokens[i]) &&
+                    tokens.dropFirst(i + 1).first == "up" && tokens.dropFirst(i + 2).contains("for")
+            }
+            let trade = tokens.firstIndex(where: tradeWords.contains) ?? sacrifice
             let take = trade ?? tokens.indices.first { i in
                 guard captureWords.contains(tokens[i]) else { return false }
                 // “Got it” is common background speech. “Got my knight” names a victim.
                 if ["got", "picked", "won"].contains(tokens[i]) {
                     if tokens[(i + 1)...].first == "taken" { return false }
+                    if tokens[i] == "got", ["you've", "have", "has"].contains(tokens[..<i].last ?? "") { return false }
                     return tokens[(i + 1)...].contains(where: { kind($0) != nil })
                 }
                 return true
             }
             let pair = trade.flatMap { i in tokens[(i + 1)...].firstIndex(of: "for") }
-            let protect = tokens.firstIndex(where: protectionWords.contains)
+            let backing = tokens.indices.first { tokens[$0...].starts(with: ["backing", "it", "up"]) }
+            let protect = tokens.firstIndex(where: protectionWords.contains) ?? backing
             let attack = tokens.firstIndex(where: attackWords.contains)
             let promote = tokens.firstIndex(where: promotionWords.contains)
             let check = tokens.firstIndex(where: ["check", "checks", "checked", "checking", "checkmate"].contains)
-            let instrument = (take ?? check).flatMap { capture in
-                tokens.dropFirst(capture + 1).firstIndex { ["with", "using", "by"].contains($0) }
+            let mate = tokens.lastIndex(of: "mate")
+            let instrument = (take ?? check ?? mate).flatMap { capture in
+                tokens.dropFirst(capture + 1).firstIndex { word in
+                    // “By my king” locates a victim. “Was taken by” names a mover.
+                    ["with", "using"].contains(word) || (word == "by" && tokens[..<capture].contains(where: ["was", "were", "got", "been"].contains))
+                }
             }.flatMap { index in
                 tokens.dropFirst(index + 1).contains(where: { kind($0) != nil }) ? index : nil
             }
@@ -345,17 +454,18 @@ enum VoiceMove {
             let after = effect.map { tokens.dropFirst($0 + 1).prefix(targetEnd > $0 ? targetEnd - $0 - 1 : 0) }
             let weapon = instrument.map { tokens.dropFirst($0 + 1) }
             let passive = take != nil && instrument != nil && before.contains(where: ["was", "were", "been", "got"].contains)
-            let exchanged = trade.map { tokens[($0 + 1)..<(pair ?? tokens.endIndex)] }
+            let exchanged = trade.map { tokens[($0 + (sacrifice == $0 ? 2 : 1))..<(pair ?? tokens.endIndex)] }
             let actor = exchanged ?? weapon ?? before
             let object = pair.map { tokens[($0 + 1)...] } ?? (passive ? before : (after ?? tokens[tokens.endIndex...]))
             let actorPiece = pieceMention(in: actor)
-            let mirror = tokens.firstIndex(where: ["mirrored", "copied", "matched"].contains)
+            let mirror = tokens.firstIndex(where: ["mirrored", "copied", "matched", "mirroring", "copying"].contains)
             let copied = mirror.map { i in
                 let rest = tokens[(i + 1)...]
                 return rest.elementsEqual(["me"]) || rest.elementsEqual(["my", "move"]) ||
                     (rest.first == "my" && rest.last == "move" && rest.count == 3 && actorPiece.kind != nil)
             } ?? false
-            mirrors = copied || tokens.suffix(4).elementsEqual(["same", "move", "as", "me"])
+            mirrors = copied || tokens.suffix(4).elementsEqual(["same", "move", "as", "me"]) ||
+                tokens.suffix(4).elementsEqual(["same", "opening", "as", "me"])
             mover = actorPiece.kind
             let firstPerson = before.contains(where: ["i", "i'll", "i'd", "i'm", "i've"].contains)
             moverOwner = firstPerson ? .player : (mirrors ? nil : actorPiece.owner)
@@ -376,20 +486,35 @@ enum VoiceMove {
             recaptures = captures && ((after?.contains("back") ?? false) ||
                 tokens.contains(where: ["recapture", "recaptures", "recaptured"].contains))
             takesPreviousPiece = captures && target == nil && (after?.contains("it") ?? false)
-            mates = tokens.contains("checkmate") || (tokens.contains("mated") && tokens.contains("me"))
-            checks = mates || (check != nil && (tokens.count == 1 || mover != nil || tokens.last == "me" ||
+            let statesMate = mate.map { i in
+                ["that's", "it's", "is", "and", "for", "check"].contains(tokens[..<i].last ?? "") ||
+                    tokens[(i + 1)...].first == "with"
+            } ?? false
+            mates = tokens.contains("checkmate") || (tokens.contains("mated") && tokens.contains("me")) || statesMate
+            blocksCheck = check != nil && tokens.contains(where: ["block", "blocks", "blocked", "blocking"].contains)
+            checks = mates || (!blocksCheck && check != nil && (tokens.count == 1 || mover != nil || tokens.last == "me" ||
                 (tokens.last == "check" && tokens.contains(where: ["me", "give", "gives", "gave"].contains))))
-            defends = protect != nil && target != nil
+            backsUpLastPiece = backing != nil && mover != nil
+            defends = protect != nil && (target != nil || backsUpLastPiece)
             attacksTarget = attack != nil && target != nil
+            pins = tokens.contains(where: ["pin", "pins", "pinned", "pinning"].contains) && attacksTarget
+            // An intention is weaker evidence than a new, observable board fact.
+            let statedEffect = tokens.contains(where: [
+                "attacks", "attacking", "threatens", "threatening", "targeting", "aiming", "eyeing", "chasing", "backing",
+                "chased", "protects", "protecting", "defends", "defending", "guards", "guarding", "covers", "covering"
+            ].contains)
+            isInferred = (defends || attacksTarget) && !pins && !statedEffect
+            refersToLastTarget = (defends || attacksTarget) && object.contains("that") && !victim.isSpecified
             let same = mover != nil && tokens.contains(where: ["same", "again", "another", "further", "farther"].contains)
             let subject = before.contains(where: ["you", "they", "he", "she"].contains)
             let moved = before.contains(where: moveWords.contains) || before.contains(where: advanceWords.contains)
-            let pronoun = before.contains("it") && (mover != nil || take != nil || (subject && moved))
+            let pronoun = before.contains("it") && (mover == nil || effect == nil) &&
+                (mover != nil || take != nil || (subject && moved))
             let actorStart = actor.firstIndex { kind($0) != nil }
             let article = actorStart.flatMap { $0 > actor.startIndex ? actor[$0 - 1] : nil }
             changesPiece = article.map { ["another", "other", "different"].contains($0) } ?? false
             reusesPiece = !changesPiece && (pronoun || (same && article != "a" && article != "an"))
-            direction = Direction(tokens: before, origin: origin, recapturing: recaptures)
+            directions = Direction.constraints(in: before, origin: origin, recapturing: recaptures)
             stepCount = steps(in: tokens)
             countedRows = tokens.contains(where: ["forward", "ahead", "back", "up"].contains)
             sourceFile = namedFile(in: Array(actor)) ?? (origin.files.count == 1 ? origin.files.first : nil)
@@ -402,10 +527,10 @@ enum VoiceMove {
             from = locations.count >= 2 ? locations.first?.square : (fromOnly ? sole?.square : nil)
             to = fromOnly ? nil : locations.last?.square
             let strategic = defends || attacksTarget
-            hasAction = tokens.contains(where: moveWords.contains) || direction != nil || captures ||
-                checks || strategic || promote != nil || mirrors || (mover == .pawn && stepCount != nil)
+            hasAction = tokens.contains(where: moveWords.contains) || !directions.isEmpty || captures ||
+                checks || blocksCheck || strategic || promote != nil || mirrors || (mover == .pawn && stepCount != nil)
             isComplete = (to != nil && (hasAction || locations.count == 2 || tokens.contains("to"))) ||
-                captures || checks || strategic || mirrors || (direction != nil && (mover != nil || reusesPiece)) ||
+                captures || checks || blocksCheck || strategic || mirrors || (!directions.isEmpty && (mover != nil || reusesPiece)) ||
                 (hasAction && (from != nil || sourceFile != nil || (reusesPiece && mover != nil) || promotion != nil ||
                     (mover != nil && (origin.isSpecified || stepCount != nil))))
         }
@@ -430,7 +555,9 @@ enum VoiceMove {
                 if reusesPiece && from == nil && sourceFile == nil && previous.move.to != move.from { return false }
                 if changesPiece && previous.move.to == move.from { return false }
             }
-            if let direction, !direction.matches(move, piece: piece, in: context, allowsCapture: captures) { return false }
+            guard directions.allSatisfy({ $0.matches(move, piece: piece, in: context, allowsCapture: captures) }) else {
+                return false
+            }
             if captures {
                 let square = position[move.to] == nil ? Square(move.from.row * 8 + move.to.file) : move.to
                 guard let captured = position.capturedPiece(by: move), target == nil || captured.kind == target,
@@ -442,17 +569,32 @@ enum VoiceMove {
                     !(position[move.to] == nil && move.to == position.enPassant &&
                       context.previousReply?.move.to == Square(move.from.row * 8 + move.to.file)) { return false }
             }
+            if blocksCheck && (piece.kind == .king || position.capturedPiece(by: move) != nil ||
+                               !position.inCheck(position.turn)) { return false }
             if checks || isStrategic {
                 let next = position.after(move)
                 if checks && !next.inCheck(position.turn.other) { return false }
                 if mates && !next.legalMoves().isEmpty { return false }
-                if let target, isStrategic {
+                if isStrategic {
                     let side = defends ? position.turn : position.turn.other
+                    let backedUp = backsUpLastPiece ? context.previousMover(of: nil) : nil
+                    guard let target = target ?? backedUp?.resultingPiece.kind else { return false }
                     guard targetOwner == nil || targetOwner?.side(in: position) == side else { return false }
                     guard next.board.indices.contains(where: { index in
                         let square = Square(index)
-                        return next[square] == Piece(side: side, kind: target) && victim.matches(square, in: context) &&
-                            attacks(square, from: move.to, in: next)
+                        if backsUpLastPiece && backedUp?.move.to != square { return false }
+                        guard next[square] == Piece(side: side, kind: target), victim.matches(square, in: context),
+                              attacks(square, from: move.to, in: next) else { return false }
+                        if refersToLastTarget {
+                            let previous = defends ? context.previousMover(of: target) : context.previousReply
+                            if let previous, previous.resultingPiece.kind == target, previous.move.to != square { return false }
+                        }
+                        let alreadyAttacked = attacks(square, from: move.from, in: position)
+                        if pins {
+                            return pinsPiece(at: square, from: move.to, in: next) &&
+                                !(alreadyAttacked && pinsPiece(at: square, from: move.from, in: position))
+                        }
+                        return isInferred || !alreadyAttacked
                     }) else { return false }
                 }
             }
@@ -507,14 +649,18 @@ enum VoiceMove {
         var dark: Bool?
         var flank: String?
         var behind: PieceKind?
+        var adjacent: PieceKind?
 
-        var isSpecified: Bool { files.count < 8 || dark != nil || flank != nil || behind != nil }
+        var isSpecified: Bool { files.count < 8 || dark != nil || flank != nil || behind != nil || adjacent != nil }
 
         init(_ piece: PieceKind?, prefix: ArraySlice<String>, suffix: ArraySlice<String>) {
             let labels = prefix.suffix(3)
             if piece == .pawn, suffix.contains("front"), let of = suffix.firstIndex(of: "of") {
                 // “King pawn” names the file. “In front of your king” follows a castled king.
                 behind = suffix[(of + 1)...].prefix(3).compactMap(kind).last
+            }
+            if let near = suffix.firstIndex(where: ["next", "beside", "by", "near"].contains) {
+                adjacent = suffix[(near + 1)...].prefix(3).compactMap(kind).first
             }
             let royal = labels.last(where: ["king", "king's", "kings", "kingside", "queen", "queen's", "queens", "queenside"].contains)
             if let royal {
@@ -536,7 +682,11 @@ enum VoiceMove {
             let sides = ["left", "right", "leftmost", "rightmost"]
             flank = prefix.suffix(2).last(where: sides.contains)
             if suffix.starts(with: ["on", "the"]) || suffix.starts(with: ["from", "the"]) {
-                flank = suffix.prefix(3).last(where: sides.contains) ?? flank
+                if suffix.dropFirst(2).first == "far", let side = suffix.dropFirst(3).first, ["left", "right"].contains(side) {
+                    flank = side + "most"
+                } else {
+                    flank = suffix.prefix(3).last(where: sides.contains) ?? flank
+                }
             }
         }
 
@@ -547,6 +697,13 @@ enum VoiceMove {
             if let behind, let pawn = context.position[square] {
                 guard let anchor = square.offset(-pawn.side.pawnStep, 0),
                       context.position[anchor] == Piece(side: pawn.side, kind: behind) else { return false }
+            }
+            if let adjacent, let piece = context.position[square] {
+                guard context.position.board.indices.contains(where: { index in
+                    let anchor = Square(index)
+                    return context.position[anchor] == Piece(side: piece.side, kind: adjacent) &&
+                        max(abs(anchor.file - square.file), abs(anchor.row - square.row)) == 1
+                }) else { return false }
             }
             guard let flank, let piece = context.position[square] else { return true }
             let low = flank.hasPrefix("left") == ((context.facing ?? context.position.turn.other) == .white)
@@ -559,33 +716,37 @@ enum VoiceMove {
     }
 
     private enum Direction {
-        case forward, back, left, right, sideways, diagonal, inward, outward, center, rim
+        case forward, back, left, right, sideways, straight, diagonal, inward, outward, center, rim, corner
 
-        init?(tokens: ArraySlice<String>, origin: PieceLocation, recapturing: Bool) {
-            if tokens.contains(where: ["back", "backward", "backwards", "retreat", "retreated", "retreats", "returned"].contains), !recapturing {
-                self = .back
-            } else if tokens.contains(where: ["rim", "edge"].contains) {
-                self = .rim
-            } else if tokens.contains(where: ["inward", "inwards", "inside"].contains) {
-                self = .inward
-            } else if tokens.contains(where: ["outward", "outwards", "outside"].contains) {
-                self = .outward
-            } else if let middle = tokens.lastIndex(where: ["center", "centre", "middle"].contains),
-                      !tokens[(middle + 1)...].contains(where: { kind($0) != nil }) {
-                self = tokens.contains(where: ["toward", "towards"].contains) ? .inward : .center
-            } else if tokens.contains(where: ["diagonally", "diagonal"].contains) {
-                self = .diagonal
-            } else if tokens.contains("left") && origin.flank != "left" {
-                self = .left
-            } else if tokens.contains("right") && origin.flank != "right" && !tokens.contains("now") {
-                self = .right
-            } else if tokens.contains("sideways") {
-                self = .sideways
-            } else if tokens.contains(where: ["up", "forward", "forwards", "ahead"].contains) || tokens.contains(where: advanceWords.contains) {
-                self = .forward
-            } else {
-                return nil
+        // Independent clues can constrain different axes of the same move.
+        static func constraints(in tokens: ArraySlice<String>, origin: PieceLocation, recapturing: Bool) -> [Self] {
+            var result: [Self] = []
+            if !recapturing && tokens.contains(where: ["back", "backward", "backwards", "retreat", "retreated", "retreats", "returned"].contains) {
+                result.append(.back)
             }
+            if tokens.contains(where: ["up", "forward", "forwards", "ahead"].contains) || tokens.contains(where: advanceWords.contains) {
+                result.append(.forward)
+            }
+            for (word, direction) in [("left", Self.left), ("right", Self.right)] {
+                let mentions = tokens.indices.filter { i in
+                    tokens[i] == word && !(word == "right" && tokens[(i + 1)...].first == "now")
+                }
+                let namesOrigin = origin.flank?.hasPrefix(word) == true
+                if mentions.count > (namesOrigin ? 1 : 0) { result.append(direction) }
+            }
+            if tokens.contains("sideways") { result.append(.sideways) }
+            if tokens.contains("straight") { result.append(.straight) }
+            if tokens.contains(where: ["diagonally", "diagonal"].contains) { result.append(.diagonal) }
+            if tokens.contains(where: ["rim", "edge"].contains) { result.append(.rim) }
+            if tokens.contains("corner") { result.append(.corner) }
+            if tokens.contains(where: ["inward", "inwards", "inside"].contains) { result.append(.inward) }
+            if tokens.contains(where: ["outward", "outwards", "outside"].contains) { result.append(.outward) }
+            if let middle = tokens.lastIndex(where: ["center", "centre", "middle"].contains),
+               !tokens[(middle + 1)...].contains(where: { kind($0) != nil }) ||
+                tokens[(middle + 1)...].first == "with" {
+                result.append(tokens[..<middle].contains(where: ["toward", "towards"].contains) ? .inward : .center)
+            }
+            return result
         }
 
         func matches(_ move: Move, piece: Piece, in context: Context, allowsCapture: Bool) -> Bool {
@@ -599,12 +760,14 @@ enum VoiceMove {
             case .left: return screenRight < 0
             case .right: return screenRight > 0
             case .sideways: return row == 0
+            case .straight: return row == 0 || file == 0
+            case .corner: return [0, 7].contains(move.to.row) && [0, 7].contains(move.to.file)
             case .diagonal: return abs(row) == abs(file)
             case .rim: return move.to.file == 0 || move.to.file == 7
             case .outward: return abs(2 * move.to.file - 7) >= abs(2 * move.from.file - 7)
-            case .center where piece.kind != .knight:
+            case .center:
                 return (3...4).contains(move.to.file) && (3...4).contains(move.to.row)
-            case .center, .inward:
+            case .inward:
                 if file == 0 { return (3...4).contains(move.to.file) && forward > 0 }
                 return abs(2 * move.to.file - 7) < abs(2 * move.from.file - 7)
             }
@@ -623,7 +786,7 @@ enum VoiceMove {
 
     private static func kind(_ text: String) -> PieceKind? {
         switch text {
-        case "night", "horse", "horses", "knights": return .knight
+        case "night", "nights", "horse", "horses", "knights": return .knight
         case "castle", "tower", "rooks": return .rook
         default: return PieceKind.allCases.first(where: { $0.name == text || $0.name + "s" == text })
         }
@@ -718,6 +881,23 @@ enum VoiceMove {
         let enPassant = piece.kind == .pawn && position.enPassant == move.to && move.from.file != move.to.file
         guard !takes || position[move.to] != nil || enPassant else { return false }
         return prefix.isEmpty || prefix == String(move.from.name.prefix(1)) || prefix == String(move.from.name.suffix(1)) || prefix == move.from.name
+    }
+
+    // The piece must be attacked along an unobstructed ray. A pin requires
+    // another valuable piece behind it, not just an attack on the first one.
+    private static func pinsPiece(at target: Square, from origin: Square, in position: Position) -> Bool {
+        guard let mover = position[origin], [.bishop, .rook, .queen].contains(mover.kind),
+              let victim = position[target] else { return false }
+        let row = (target.row - origin.row).signum()
+        let file = (target.file - origin.file).signum()
+        var next = target.offset(row, file)
+        while let square = next {
+            if let anchor = position[square] {
+                return anchor.side == victim.side && (anchor.kind == .king || anchor.kind.value > victim.kind.value)
+            }
+            next = square.offset(row, file)
+        }
+        return false
     }
 
     private static func attacks(_ target: Square, from: Square, in position: Position) -> Bool {

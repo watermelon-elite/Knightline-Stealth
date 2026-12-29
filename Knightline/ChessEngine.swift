@@ -38,20 +38,22 @@ struct Analysis: Equatable, Sendable {
 }
 
 enum ChessEngine {
+    static func result(in position: Position, legalMoves: [Move]) -> GameResult? {
+        if legalMoves.isEmpty {
+            return position.inCheck(position.turn) ? .checkmate(position.turn.other) : .stalemate
+        }
+        if position.insufficientMaterial { return .insufficientMaterial }
+        if position.halfmoves >= 150 { return .moveLimit }
+        return nil
+    }
+
     static func analyze(_ position: Position, timeLimit: Duration = .milliseconds(1250), maxDepth: Int = 8) throws -> Analysis {
         let moves = position.legalMoves()
-        if moves.isEmpty {
-            if position.inCheck(position.turn) {
-                let winner = position.turn.other
-                return Analysis(best: nil, odds: .decisive(winner), mate: nil, result: .checkmate(winner), depth: 0)
-            }
-            return Analysis(best: nil, odds: .drawn, mate: nil, result: .stalemate, depth: 0)
-        }
-        if position.insufficientMaterial {
-            return Analysis(best: nil, odds: .drawn, mate: nil, result: .insufficientMaterial, depth: 0)
-        }
-        if position.halfmoves >= 150 {
-            return Analysis(best: nil, odds: .drawn, mate: nil, result: .moveLimit, depth: 0)
+        if let result = result(in: position, legalMoves: moves) {
+            let odds: OutcomeEstimate
+            if case .checkmate(let winner) = result { odds = .decisive(winner) }
+            else { odds = .drawn }
+            return Analysis(best: nil, odds: odds, mate: nil, result: result, depth: 0)
         }
 
         var search = Search(deadline: ContinuousClock.now + timeLimit)
